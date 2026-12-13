@@ -11,9 +11,17 @@ pub(super) struct HostDrag {
     title: SharedString,
 }
 
-struct HostDragPreview(SharedString);
+/// Open session being dragged to another place in the list.
+#[derive(Clone)]
+struct TabDrag {
+    index: usize,
+    title: SharedString,
+}
 
-impl Render for HostDragPreview {
+/// What follows the cursor while a host or a session is dragged.
+struct DragPreview(SharedString);
+
+impl Render for DragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .px_2()
@@ -430,7 +438,25 @@ impl AppView {
         }
 
         let view = cx.entity();
-        row.child(
+        let drop_bg = theme.drop_target;
+        let drag = TabDrag {
+            index,
+            title: tab.title.clone(),
+        };
+        // The dropped session takes this one's place.
+        row.on_drag(drag, |drag: &TabDrag, _, _window, cx| {
+            cx.new(|_| DragPreview(drag.title.clone()))
+        })
+        .can_drop(move |value, _window, _cx| {
+            value
+                .downcast_ref::<TabDrag>()
+                .is_some_and(|drag| drag.index != index)
+        })
+        .drag_over::<TabDrag>(move |style, _, _, _| style.bg(drop_bg))
+        .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
+            this.move_tab(drag.index, index, cx)
+        }))
+        .child(
             div().flex_1().min_w(px(0.)).overflow_hidden().child(
                 Label::new(tab.title.clone())
                     .text_sm()
@@ -529,7 +555,7 @@ impl AppView {
                     let grouped = !drag.group.is_empty();
                     let vault = drag.vault.clone();
                     view.update(cx, |this, _| this.dragging_host = Some((vault, grouped)));
-                    cx.new(|_| HostDragPreview(drag.title.clone()))
+                    cx.new(|_| DragPreview(drag.title.clone()))
                 }
             })
             .h(px(42.))

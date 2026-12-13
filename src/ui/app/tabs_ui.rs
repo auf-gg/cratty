@@ -10,6 +10,19 @@ pub(super) struct Renaming {
     _events: Subscription,
 }
 
+/// Where the tab at `index` ends up once the tab at `from` moves to `to`.
+fn moved_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
+    }
+}
+
 impl SessionTab {
     /// What is needed to open the tab again; `None` for tabs that cannot be
     /// reopened: a file editor, a one-off command.
@@ -163,6 +176,24 @@ impl AppView {
         true
     }
 
+    /// Puts the tab at `from` in the place of the tab at `to`; the others shift.
+    /// The order is kept for the next start along with the tabs.
+    pub(super) fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if from == to || from >= len || to >= len {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        let moved = |index: usize| moved_index(index, from, to);
+        self.active = self.active.map(moved);
+        if let Some(renaming) = &mut self.renaming {
+            renaming.index = moved(renaming.index);
+        }
+        self.remember_tabs();
+        cx.notify();
+    }
+
     pub(super) fn start_rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else {
             return;
@@ -229,6 +260,32 @@ impl AppView {
             )
             .child(Self::hint(t!("settings.tabs.restore_note"), cx))
             .child(Self::hint(t!("settings.tabs.rename_note"), cx))
+            .child(Self::hint(t!("settings.tabs.reorder_note"), cx))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_index;
+
+    /// Applies the move to the list 0..5 the way `move_tab` does to the tabs.
+    fn reorder(from: usize, to: usize) -> Vec<usize> {
+        let mut tabs: Vec<usize> = (0..5).collect();
+        let tab = tabs.remove(from);
+        tabs.insert(to, tab);
+        tabs
+    }
+
+    #[test]
+    fn indices_follow_their_tabs() {
+        for from in 0..5 {
+            for to in 0..5 {
+                let tabs = reorder(from, to);
+                for index in 0..5 {
+                    assert_eq!(tabs[moved_index(index, from, to)], index, "{from} -> {to}");
+                }
+            }
+        }
     }
 }

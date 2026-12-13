@@ -17,6 +17,8 @@ macro_rules! icons {
 static ICONS: &[(&str, &[u8])] = icons![
     "asterisk",
     "case-sensitive",
+    "caret-left",
+    "caret-right",
     "check",
     "chevron-down",
     "chevron-left",

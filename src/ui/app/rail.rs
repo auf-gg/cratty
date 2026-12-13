@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use std::borrow::Cow;
 
-/// Host being dragged across the left panel into another group.
+/// Host being dragged across the left panel to another place or group.
 #[derive(Clone)]
 pub(super) struct HostDrag {
     vault: String,
@@ -16,6 +16,48 @@ pub(super) struct HostDrag {
 struct TabDrag {
     index: usize,
     title: SharedString,
+}
+
+/// The row being dragged in the left panel: it looks selected until it is dropped.
+#[derive(Clone, PartialEq)]
+pub(super) enum Dragging {
+    Tab(usize),
+    Host {
+        vault: String,
+        target: String,
+        grouped: bool,
+    },
+}
+
+/// Where the dragged row lands if it is dropped now.
+#[derive(Clone, PartialEq)]
+pub(super) struct DropSpot {
+    /// The row under the cursor that chose the spot: it gives it up when the cursor leaves.
+    by: SharedString,
+    mark: Mark,
+    place: Place,
+}
+
+/// The row that draws the line of the spot: on its top edge or, `below`, on its bottom one.
+/// A line between two rows is drawn by the lower one: it is painted later, so the
+/// background of the upper one cannot cover it.
+#[derive(Clone, PartialEq)]
+pub(super) struct Mark {
+    row: SharedString,
+    below: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum Place {
+    /// Before the session now at this index; the number of sessions means at the end.
+    Tab(usize),
+    /// Into `group` of the dragged host's vault, before or `after` the `anchor` host;
+    /// without an anchor the group has no hosts.
+    Host {
+        group: String,
+        anchor: Option<String>,
+        after: bool,
+    },
 }
 
 /// What follows the cursor while a host or a session is dragged.
@@ -35,65 +77,243 @@ impl Render for DragPreview {
     }
 }
 
+fn tab_row_id(index: usize) -> SharedString {
+    SharedString::from(format!("rail-tab-{index}"))
+}
+
+pub(super) fn host_row_id(vault: &str, target: &str) -> SharedString {
+    SharedString::from(format!("rail-host-{vault}-{target}"))
+}
+
 impl AppView {
-    /// Makes the element a drop target for a host from the same vault:
-    /// it moves into group `group` (empty name means no group). With `anchor`
-    /// the host takes that host's place, which also reorders within a group.
-    pub(super) fn host_drop_target<E: InteractiveElement>(
+    /// While a `T` is dragged over the row, `spot` chooses where it would land, given
+    /// whether the cursor is in the lower half of the row; `None` where a drop would
+    /// change nothing. The drop itself is caught by the whole panel (see `rail`).
+    pub(super) fn drop_spot_from<T: 'static, E: InteractiveElement>(
         element: E,
-        vault: &str,
-        group: &str,
-        anchor: Option<String>,
+        row: SharedString,
+        spot: impl Fn(&T, bool) -> Option<(Mark, Place)> + 'static,
         cx: &mut Context<Self>,
     ) -> E {
-        let bg = cx.theme().drop_target;
-        let check_vault = vault.to_owned();
-        let check_group = proto::GroupRecord::key(group);
-        let check_anchor = anchor.clone();
-        let (drop_vault, drop_group) = (vault.to_owned(), group.trim().to_owned());
-        element
-            .can_drop(move |value, _window, _cx| {
-                value.downcast_ref::<HostDrag>().is_some_and(|drag| {
-                    drag.vault == check_vault
-                        && match &check_anchor {
-                            Some(anchor) => *anchor != drag.target,
-                            None => proto::GroupRecord::key(&drag.group) != check_group,
-                        }
-                })
-            })
-            .drag_over::<HostDrag>(move |style, _, _, _| style.bg(bg))
-            .on_drop(cx.listener(move |this, drag: &HostDrag, _window, cx| {
-                this.dragging_host = None;
-                let (target, group, anchor) =
-                    (drag.target.clone(), drop_group.clone(), anchor.clone());
-                this.persist(&drop_vault, cx, |unlocked, store| {
-                    unlocked.move_host(store, &target, &group, anchor.as_deref())
-                });
-            }))
+        element.on_drag_move::<T>(cx.listener(
+            move |this, event: &gpui_kit::DragMoveEvent<T>, _window, cx| {
+                let position = event.event.position;
+                // A pixel wider: the gaps between rows belong to them too.
+                let next = if event.bounds.dilate(px(1.)).contains(&position) {
+                    spot(event.drag(cx), position.y > event.bounds.center().y).map(
+                        |(mark, place)| DropSpot {
+                            by: row.clone(),
+                            mark,
+                            place,
+                        },
+                    )
+                } else if this.drop_spot.as_ref().is_some_and(|spot| spot.by == row) {
+                    None
+                } else {
+                    return;
+                };
+                if this.drop_spot != next {
+                    this.drop_spot = next;
+                    cx.notify();
+                }
+            },
+        ))
     }
 
-    /// The "No group" drop spot at the end of the vault while a host is dragged out of a group.
-    fn ungroup_zone(&self, vault: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.dragging_host.as_ref() != Some(&(vault.to_owned(), true)) {
+    fn drop_mark(&self, row: &str) -> Option<&Mark> {
+        self.drop_spot
+            .as_ref()
+            .map(|spot| &spot.mark)
+            .filter(|mark| mark.row == row)
+    }
+
+    /// The line on the row's edge where the dragged row will land: ▸━━━━◂.
+    pub(super) fn drop_line(&self, row: &str, cx: &App) -> Option<AnyElement> {
+        let below = self.drop_mark(row)?.below;
+        let color = cx.theme().drag_border;
+        let caret = |path: &'static str| {
+            gpui_kit::svg()
+                .path(path)
+                .flex_shrink_0()
+                .w(px(6.))
+                .h(px(10.))
+                .text_color(color)
+        };
+        Some(
+            h_flex()
+                .absolute()
+                // The carets stick out into the panel's margin.
+                .left(px(-3.))
+                .right(px(-3.))
+                .h(px(10.))
+                // Centered on the gap between two rows.
+                .map(|line| if below { line.bottom(px(-6.)) } else { line.top(px(-6.)) })
+                .items_center()
+                .child(caret("icons/caret-right.svg"))
+                .child(div().flex_1().h(px(2.)).bg(color))
+                .child(caret("icons/caret-left.svg"))
+                .into_any_element(),
+        )
+    }
+
+    /// Spot for a host dropped on a host row of `group`: before or after it. `prev` and
+    /// `next` are the rows around it in the list.
+    #[allow(clippy::too_many_arguments)]
+    fn host_spot(
+        drag: &HostDrag,
+        lower: bool,
+        vault: &str,
+        group: &str,
+        target: &str,
+        prev: Option<&str>,
+        next: Option<&str>,
+    ) -> Option<(Mark, Place)> {
+        if drag.vault != vault {
+            return None;
+        }
+        let beside = if lower { next } else { prev };
+        let same_group = proto::GroupRecord::key(&drag.group) == proto::GroupRecord::key(group);
+        // Next to itself the host stays where it is.
+        if same_group && (drag.target == target || beside == Some(drag.target.as_str())) {
+            return None;
+        }
+        let mark = match next.filter(|_| lower) {
+            Some(next) => Mark {
+                row: host_row_id(vault, next),
+                below: false,
+            },
+            None => Mark {
+                row: host_row_id(vault, target),
+                below: lower,
+            },
+        };
+        Some((
+            mark,
+            Place::Host {
+                group: group.trim().to_owned(),
+                anchor: Some(target.to_owned()),
+                after: lower,
+            },
+        ))
+    }
+
+    /// Spot for a host dropped on a group's row: first in that group.
+    pub(super) fn group_spot(
+        drag: &HostDrag,
+        vault: &str,
+        group: &str,
+        first: &str,
+        row: &SharedString,
+        collapsed: bool,
+    ) -> Option<(Mark, Place)> {
+        let same_group = proto::GroupRecord::key(&drag.group) == proto::GroupRecord::key(group);
+        if drag.vault != vault || (same_group && drag.target == first) {
+            return None;
+        }
+        // A collapsed group shows no hosts: the line goes under its row.
+        let mark = if collapsed {
+            Mark {
+                row: row.clone(),
+                below: true,
+            }
+        } else {
+            Mark {
+                row: host_row_id(vault, first),
+                below: false,
+            }
+        };
+        Some((
+            mark,
+            Place::Host {
+                group: group.trim().to_owned(),
+                anchor: Some(first.to_owned()),
+                after: false,
+            },
+        ))
+    }
+
+    fn drop_tab(&mut self, drag: &TabDrag, cx: &mut Context<Self>) {
+        if let Some(DropSpot {
+            place: Place::Tab(slot),
+            ..
+        }) = self.drop_spot.take()
+        {
+            // Once the session is taken out, the places below it move up by one.
+            let to = if slot > drag.index { slot - 1 } else { slot };
+            self.move_tab(drag.index, to, cx);
+        }
+    }
+
+    fn drop_host(&mut self, drag: &HostDrag, cx: &mut Context<Self>) {
+        if let Some(DropSpot {
+            place: Place::Host {
+                group,
+                anchor,
+                after,
+            },
+            ..
+        }) = self.drop_spot.take()
+        {
+            let target = drag.target.clone();
+            self.persist(&drag.vault, cx, |unlocked, store| {
+                unlocked.move_host(store, &target, &group, anchor.as_deref(), after)
+            });
+        }
+    }
+
+    /// The "No group" spot at the end of the vault while a host is dragged out of a group;
+    /// `last` is the last host without a group in the list.
+    fn ungroup_zone(&self, vault: &str, last: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dragged_out = matches!(
+            &self.dragging,
+            Some(Dragging::Host { vault: from, grouped: true, .. }) if from == vault
+        );
+        if !dragged_out {
             return None;
         }
         let theme = cx.theme().clone();
-        let zone = Self::rail_row(
-            SharedString::from(format!("rail-ungroup-{vault}")),
-            false,
-            cx,
+        let id = SharedString::from(format!("rail-ungroup-{vault}"));
+        let chosen = self.drop_mark(&id).is_some();
+        let zone = Self::rail_row(id.clone(), false, cx)
+            .h(px(30.))
+            .mt_1()
+            .justify_center()
+            .border_1()
+            .border_color(if chosen { theme.drag_border } else { theme.border })
+            .child(
+                Label::new(t!("rail.no_group"))
+                    .text_xs()
+                    .text_color(if chosen {
+                        theme.drag_border
+                    } else {
+                        theme.muted_foreground
+                    }),
+            );
+        let (vault, last) = (vault.to_owned(), last.map(str::to_owned));
+        let mark = Mark {
+            row: id.clone(),
+            below: false,
+        };
+        Some(
+            Self::drop_spot_from(
+                zone,
+                id,
+                move |drag: &HostDrag, _lower| {
+                    (drag.vault == vault).then(|| {
+                        (
+                            mark.clone(),
+                            Place::Host {
+                                group: String::new(),
+                                anchor: last.clone(),
+                                after: true,
+                            },
+                        )
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
         )
-        .h(px(30.))
-        .mt_1()
-        .justify_center()
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            Label::new(t!("rail.no_group"))
-                .text_xs()
-                .text_color(theme.muted_foreground),
-        );
-        Some(Self::host_drop_target(zone, vault, "", None, cx).into_any_element())
     }
 
     pub(super) fn rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -126,13 +346,17 @@ impl AppView {
                 .bg(theme.sidebar)
                 .border_r_1()
                 .border_color(theme.border)
+                // The whole panel takes the drop, so that a row let go over the gap
+                // between rows still lands where the line shows.
+                .on_drop(cx.listener(|this, drag: &TabDrag, _window, cx| this.drop_tab(drag, cx)))
+                .on_drop(cx.listener(|this, drag: &HostDrag, _window, cx| this.drop_host(drag, cx)))
                 // Dropped where it is not accepted (for example, onto
-                // itself), the host is removed by gpui without a redraw — and the
+                // itself), the row is removed by gpui without a redraw — and the
                 // drag hint freezes. We redraw ourselves.
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, _window, cx| {
-                        if this.dragging_host.take().is_some() {
+                        if this.dragging.take().is_some() {
                             cx.notify();
                         }
                     }),
@@ -276,6 +500,7 @@ impl AppView {
         let id = slot.id.clone();
         // While searching, vaults are expanded: otherwise matches are not visible.
         let collapsed = query.is_empty() && self.is_vault_collapsed(&id);
+        let mut last_ungrouped = None;
         let rows: Vec<AnyElement> = match slot.session.unlocked() {
             _ if collapsed => Vec::new(),
             None => vec![self.locked_row(ix, cx)],
@@ -304,27 +529,23 @@ impl AppView {
                             .iter()
                             .filter(|host| proto::GroupRecord::key(&host.group) == key)
                             .collect();
-                        if members.is_empty() {
+                        let Some(first) = members.first().map(|host| host.target()) else {
                             continue;
-                        }
+                        };
                         // While searching, groups are expanded: otherwise matches are not visible.
                         let collapsed =
                             query.is_empty() && self.is_group_collapsed(&id, &group.name);
-                        rows.push(self.group_row(&id, &group, members.len(), collapsed, cx));
+                        rows.push(self.group_row(&id, &group, members.len(), &first, collapsed, cx));
                         if !collapsed {
-                            rows.extend(
-                                members
-                                    .into_iter()
-                                    .map(|host| self.saved_row(&id, host.clone(), true, cx)),
-                            );
+                            rows.extend(self.host_rows(&id, &group.name, &members, cx));
                         }
                     }
-                    rows.extend(
-                        saved
-                            .iter()
-                            .filter(|host| host.group.trim().is_empty())
-                            .map(|host| self.saved_row(&id, host.clone(), false, cx)),
-                    );
+                    let ungrouped: Vec<&HostRecord> = saved
+                        .iter()
+                        .filter(|host| host.group.trim().is_empty())
+                        .collect();
+                    last_ungrouped = ungrouped.last().map(|host| host.target());
+                    rows.extend(self.host_rows(&id, "", &ungrouped, cx));
                     rows
                 }
             }
@@ -332,16 +553,36 @@ impl AppView {
 
         v_flex()
             .gap_px()
-            .child(Self::host_drop_target(
-                div().rounded(px(7.)).child(self.vault_header(ix, collapsed, cx)),
-                &id,
-                "",
-                None,
-                cx,
-            ))
+            .child(self.vault_header(ix, collapsed, cx))
             .children(rows)
-            .children(if collapsed { None } else { self.ungroup_zone(&id, cx) })
+            .children(if collapsed {
+                None
+            } else {
+                self.ungroup_zone(&id, last_ungrouped.as_deref(), cx)
+            })
             .into_any_element()
+    }
+
+    /// Rows of the hosts of one group (an empty name: without a group), top to bottom.
+    fn host_rows(
+        &self,
+        vault: &str,
+        group: &str,
+        members: &[&HostRecord],
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let targets: Vec<String> = members.iter().map(|host| host.target()).collect();
+        members
+            .iter()
+            .enumerate()
+            .map(|(index, host)| {
+                let around = (
+                    index.checked_sub(1).map(|prev| targets[prev].clone()),
+                    targets.get(index + 1).cloned(),
+                );
+                self.saved_row(vault, group, (*host).clone(), around, cx)
+            })
+            .collect()
     }
 
     fn rail_group(&self, title: impl Into<SharedString>, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
@@ -380,7 +621,8 @@ impl AppView {
 
     fn session_row(&self, index: usize, tab: &SessionTab, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let selected = !self.showing_page && self.active == Some(index);
+        let selected = self.dragging == Some(Dragging::Tab(index))
+            || (!self.showing_page && self.active == Some(index));
         let marker = if tab.is_files() {
             Icon::empty()
                 .path("icons/folder.svg")
@@ -410,13 +652,36 @@ impl AppView {
             Self::dot(theme.success)
         };
 
-        let row = Self::rail_row(
-            SharedString::from(format!("rail-tab-{index}")),
-            selected,
+        let id = tab_row_id(index);
+        let count = self.tabs.len();
+        let row = Self::rail_row(id.clone(), selected, cx)
+            .h(px(30.))
+            .child(div().w(px(16.)).flex().justify_center().child(marker));
+        let row = Self::drop_spot_from(
+            row,
+            id.clone(),
+            move |drag: &TabDrag, lower| {
+                let slot = index + usize::from(lower);
+                // Next to itself the session stays where it is.
+                if slot == drag.index || slot == drag.index + 1 {
+                    return None;
+                }
+                let mark = if slot < count {
+                    Mark {
+                        row: tab_row_id(slot),
+                        below: false,
+                    }
+                } else {
+                    Mark {
+                        row: tab_row_id(count - 1),
+                        below: true,
+                    }
+                };
+                Some((mark, Place::Tab(slot)))
+            },
             cx,
-        )
-        .h(px(30.))
-        .child(div().w(px(16.)).flex().justify_center().child(marker));
+        );
+        let line = self.drop_line(&id, cx);
 
         if let Some(renaming) = self.renaming.as_ref().filter(|renaming| renaming.index == index) {
             return row
@@ -434,28 +699,25 @@ impl AppView {
                         ))
                         .child(Input::new(&renaming.input).small()),
                 )
+                .children(line)
                 .into_any_element();
         }
 
         let view = cx.entity();
-        let drop_bg = theme.drop_target;
         let drag = TabDrag {
             index,
             title: tab.title.clone(),
         };
-        // The dropped session takes this one's place.
-        row.on_drag(drag, |drag: &TabDrag, _, _window, cx| {
-            cx.new(|_| DragPreview(drag.title.clone()))
+        row.on_drag(drag, {
+            let view = view.clone();
+            move |drag: &TabDrag, _, _window, cx| {
+                view.update(cx, |this, _| {
+                    this.dragging = Some(Dragging::Tab(drag.index));
+                    this.drop_spot = None;
+                });
+                cx.new(|_| DragPreview(drag.title.clone()))
+            }
         })
-        .can_drop(move |value, _window, _cx| {
-            value
-                .downcast_ref::<TabDrag>()
-                .is_some_and(|drag| drag.index != index)
-        })
-        .drag_over::<TabDrag>(move |style, _, _, _| style.bg(drop_bg))
-        .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
-            this.move_tab(drag.index, index, cx)
-        }))
         .child(
             div().flex_1().min_w(px(0.)).overflow_hidden().child(
                 Label::new(tab.title.clone())
@@ -506,6 +768,7 @@ impl AppView {
             };
             menu.item(rename).item(PopupMenuItem::separator()).item(close)
         })
+        .children(line)
         .into_any_element()
     }
 
@@ -517,11 +780,14 @@ impl AppView {
             .into_any_element()
     }
 
+    /// A host row; `group` is the group it is shown in (empty: none), `around` the
+    /// targets of the rows above and below it there.
     fn saved_row(
         &self,
         vault: &str,
+        group: &str,
         host: HostRecord,
-        in_group: bool,
+        around: (Option<String>, Option<String>),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -537,24 +803,44 @@ impl AppView {
             group: host.group.trim().to_owned(),
             title: SharedString::from(title.clone()),
         };
-        let drop_group = if in_group {
-            host.group.clone()
-        } else {
-            String::new()
-        };
-
-        let row = Self::rail_row(
-            SharedString::from(format!("rail-host-{vault}-{target}")),
-            false,
-            cx,
+        let in_group = !group.is_empty();
+        let id = host_row_id(&vault, &target);
+        let dragged = matches!(
+            &self.dragging,
+            Some(Dragging::Host { vault: from, target: dragged, .. })
+                if *from == vault && *dragged == target
         );
-        Self::host_drop_target(row, &vault, &drop_group, Some(target.clone()), cx)
+        let line = self.drop_line(&id, cx);
+
+        let row = Self::rail_row(id.clone(), dragged, cx);
+        let spot = {
+            let (vault, group, target) = (vault.clone(), group.to_owned(), target.clone());
+            let (prev, next) = around;
+            move |drag: &HostDrag, lower| {
+                Self::host_spot(
+                    drag,
+                    lower,
+                    &vault,
+                    &group,
+                    &target,
+                    prev.as_deref(),
+                    next.as_deref(),
+                )
+            }
+        };
+        Self::drop_spot_from(row, id, spot, cx)
             .on_drag(drag, {
                 let view = view.clone();
                 move |drag: &HostDrag, _, _window, cx| {
-                    let grouped = !drag.group.is_empty();
-                    let vault = drag.vault.clone();
-                    view.update(cx, |this, _| this.dragging_host = Some((vault, grouped)));
+                    let dragging = Dragging::Host {
+                        vault: drag.vault.clone(),
+                        target: drag.target.clone(),
+                        grouped: !drag.group.is_empty(),
+                    };
+                    view.update(cx, |this, _| {
+                        this.dragging = Some(dragging);
+                        this.drop_spot = None;
+                    });
                     cx.new(|_| DragPreview(drag.title.clone()))
                 }
             })
@@ -619,6 +905,7 @@ impl AppView {
                     .item(PopupMenuItem::separator())
                     .item(delete)
             })
+            .children(line)
             .into_any_element()
     }
 

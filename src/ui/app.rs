@@ -211,8 +211,9 @@ pub struct AppView {
     confirm_delete: Option<String>,
     /// Host (vault, address) whose deletion is awaiting confirmation.
     confirm_forget: Option<(String, String)>,
-    /// Host currently being dragged in the left panel: its vault and whether it has a group.
-    dragging_host: Option<(String, bool)>,
+    /// Row being dragged in the left panel, and where it would land now.
+    dragging: Option<rail::Dragging>,
+    drop_spot: Option<rail::DropSpot>,
     vault_editor: Option<vault_edit::VaultEditor>,
     /// "Edit group" dialog opened from the group menu in the left panel.
     group_editor: Option<groups_ui::GroupEditor>,
@@ -492,7 +493,8 @@ impl AppView {
             os_tasks: Vec::new(),
             confirm_delete: None,
             confirm_forget: None,
-            dragging_host: None,
+            dragging: None,
+            drop_spot: None,
             vault_editor: None,
             group_editor: None,
             icon_picker: None,
@@ -2232,7 +2234,8 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.track_pane_focus(window, cx);
         if !cx.has_active_drag() {
-            self.dragging_host = None;
+            self.dragging = None;
+            self.drop_spot = None;
         }
         let title_bar = self.title_bar(cx);
         let rail = self.rail(cx);

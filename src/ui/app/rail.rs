@@ -8,14 +8,12 @@ pub(super) struct HostDrag {
     vault: String,
     target: String,
     group: String,
-    title: SharedString,
 }
 
 /// Open session being dragged to another place in the list.
 #[derive(Clone)]
 struct TabDrag {
     index: usize,
-    title: SharedString,
 }
 
 /// The row being dragged in the left panel: it looks selected until it is dropped.
@@ -60,20 +58,13 @@ pub(super) enum Place {
     },
 }
 
-/// What follows the cursor while a host or a session is dragged.
-struct DragPreview(SharedString);
+/// Nothing follows the cursor while a row is dragged: the row itself stays
+/// selected and the drop line shows where it goes.
+struct NoDragPreview;
 
-impl Render for DragPreview {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .bg(cx.theme().popover)
-            .border_1()
-            .border_color(cx.theme().border)
-            .text_sm()
-            .child(self.0.clone())
+impl Render for NoDragPreview {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        gpui_kit::Empty
     }
 }
 
@@ -704,10 +695,7 @@ impl AppView {
         }
 
         let view = cx.entity();
-        let drag = TabDrag {
-            index,
-            title: tab.title.clone(),
-        };
+        let drag = TabDrag { index };
         row.on_drag(drag, {
             let view = view.clone();
             move |drag: &TabDrag, _, _window, cx| {
@@ -715,7 +703,7 @@ impl AppView {
                     this.dragging = Some(Dragging::Tab(drag.index));
                     this.drop_spot = None;
                 });
-                cx.new(|_| DragPreview(drag.title.clone()))
+                cx.new(|_| NoDragPreview)
             }
         })
         .child(
@@ -801,7 +789,6 @@ impl AppView {
             vault: vault.clone(),
             target: target.clone(),
             group: host.group.trim().to_owned(),
-            title: SharedString::from(title.clone()),
         };
         let in_group = !group.is_empty();
         let id = host_row_id(&vault, &target);
@@ -841,7 +828,7 @@ impl AppView {
                         this.dragging = Some(dragging);
                         this.drop_spot = None;
                     });
-                    cx.new(|_| DragPreview(drag.title.clone()))
+                    cx.new(|_| NoDragPreview)
                 }
             })
             .h(px(42.))

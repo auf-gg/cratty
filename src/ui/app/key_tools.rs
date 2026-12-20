@@ -18,10 +18,7 @@ pub(super) fn display_path(path: &std::path::Path) -> String {
 }
 
 pub(super) fn expand_home(path: &str) -> std::path::PathBuf {
-    match (path.strip_prefix("~/"), std::env::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => std::path::PathBuf::from(path),
-    }
+    crate::ssh::auth::expand_home(path)
 }
 
 fn local_identity() -> String {

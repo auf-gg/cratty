@@ -63,6 +63,19 @@ pub fn ssh_dir() -> Option<PathBuf> {
     std::env::home_dir().map(|home| home.join(".ssh"))
 }
 
+/// A key path as the user writes it: `~/…` (or `~\…`) is in the home folder.
+pub fn expand_home(path: &str) -> PathBuf {
+    let rest = path
+        .strip_prefix("~/")
+        .or_else(|| path.strip_prefix("~\\").filter(|_| cfg!(windows)));
+    #[allow(deprecated)]
+    match (rest, path == "~", std::env::home_dir()) {
+        (Some(rest), _, Some(home)) => home.join(rest),
+        (None, true, Some(home)) => home,
+        _ => PathBuf::from(path),
+    }
+}
+
 pub struct LoadedKey {
     pub key: PrivateKeyWithHashAlg,
     pub label: String,
@@ -92,12 +105,20 @@ fn is_passphrase_error(error: &russh::keys::Error) -> bool {
         || matches!(error, Error::SshKey(err) if err.to_string().to_lowercase().contains("crypt"))
 }
 
+/// The hash an RSA signature is made with: the best the server lists in `server-sig-algs`.
+/// `None` — SHA-1 `ssh-rsa`, for a server that lists none of the SHA-2 ones or no list.
+pub fn rsa_hash(
+    best_rsa_hash: Option<Option<russh::keys::HashAlg>>,
+) -> Option<russh::keys::HashAlg> {
+    best_rsa_hash.flatten()
+}
+
 pub fn with_hash_alg(
     key: PrivateKey,
     best_rsa_hash: Option<Option<russh::keys::HashAlg>>,
 ) -> Result<PrivateKeyWithHashAlg> {
-    let hash = match (key.algorithm(), best_rsa_hash) {
-        (russh::keys::Algorithm::Rsa { .. }, Some(hash)) => hash,
+    let hash = match key.algorithm() {
+        russh::keys::Algorithm::Rsa { .. } => rsa_hash(best_rsa_hash),
         _ => None,
     };
     Ok(PrivateKeyWithHashAlg::new(std::sync::Arc::new(key), hash))
@@ -256,6 +277,18 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_key_path_from_the_home_folder_is_expanded() {
+        #[allow(deprecated)]
+        let home = std::env::home_dir().expect("home");
+        assert_eq!(expand_home("~/.ssh/id_ed25519"), home.join(".ssh/id_ed25519"));
+        assert_eq!(expand_home("/keys/id_rsa"), PathBuf::from("/keys/id_rsa"));
+        assert_eq!(expand_home("~other/key"), PathBuf::from("~other/key"));
+        if cfg!(windows) {
+            assert_eq!(expand_home(r"~\.ssh\id_rsa"), home.join(r".ssh\id_rsa"));
+        }
     }
 
     #[test]

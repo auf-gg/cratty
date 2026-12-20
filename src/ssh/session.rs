@@ -480,7 +480,7 @@ async fn authenticate(
 
     for credential in &plan.order {
         let outcome = match credential {
-            Credential::Agent => try_agent(session, login.user, login.agent).await,
+            Credential::Agent => try_agent(session, login.user, login.agent, best_rsa_hash).await,
             Credential::Key(path) => {
                 try_key(session, login.user, path, best_rsa_hash, prompter).await
             }
@@ -528,6 +528,7 @@ async fn try_agent(
     session: &mut client::Handle<Verifier>,
     user: &str,
     own: Option<&crate::agent::Address>,
+    best_rsa_hash: Option<Option<russh::keys::HashAlg>>,
 ) -> Result<Attempt> {
     let Some(mut agent) = connect_agent(own).await else {
         return Ok(Attempt::Rejected(t!("ssh.agent_unavailable").into_owned()));
@@ -549,8 +550,14 @@ async fn try_agent(
             AgentIdentity::Certificate { .. } => continue,
         };
 
+        // An RSA key is offered as rsa-sha2-*, which the agent is then asked to sign:
+        // OpenSSH 8.8 and later refuse the SHA-1 `ssh-rsa` that a missing hash means.
+        let hash = match key.algorithm() {
+            russh::keys::Algorithm::Rsa { .. } => auth::rsa_hash(best_rsa_hash),
+            _ => None,
+        };
         let result = session
-            .authenticate_publickey_with(user, key, None, &mut agent)
+            .authenticate_publickey_with(user, key, hash, &mut agent)
             .await
             .context(t!("ssh.ctx_agent_sign"))?;
         if result.success() {

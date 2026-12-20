@@ -49,8 +49,16 @@ fn address(name: &str) -> srv::Address {
 }
 
 fn start_agent(name: &str, allow: bool) -> (srv::Running, Arc<PrivateKey>) {
+    start_agent_with(name, allow, Algorithm::Ed25519)
+}
+
+fn start_agent_with(
+    name: &str,
+    allow: bool,
+    algorithm: Algorithm,
+) -> (srv::Running, Arc<PrivateKey>) {
     let key = Arc::new(
-        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).expect("key"),
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), algorithm).expect("key"),
     );
     let (running, mut asks) = srv::spawn(address(name)).expect("agent failed to start");
 
@@ -120,6 +128,24 @@ async fn client_logs_in_with_key_from_its_agent() {
         result.is_ok(),
         "sign-in through our own agent failed: {result:?}"
     );
+
+    let expected = key
+        .public_key()
+        .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
+        .to_string();
+    assert_eq!(sshd.public_key(), Some(expected));
+}
+
+/// An RSA key through the agent: the request must name rsa-sha2-*, as the signature the
+/// agent makes, not the SHA-1 `ssh-rsa` that OpenSSH 8.8 and later refuse.
+#[tokio::test]
+async fn client_logs_in_with_an_rsa_key_from_its_agent() {
+    let sshd = FakeSshd::start_with_auth(AuthMode::PublicKeyOnly).await;
+    let (agent, key) = start_agent_with("rsa", true, Algorithm::Rsa { hash: None });
+
+    let mut session = spawn_ssh(config(&sshd, &agent)).expect("session thread failed to start");
+    let result = outcome(&mut session).await;
+    assert!(result.is_ok(), "sign-in with an RSA key from the agent failed: {result:?}");
 
     let expected = key
         .public_key()

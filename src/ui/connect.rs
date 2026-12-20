@@ -233,7 +233,7 @@ fn auth_method(
         (HostAuth::Password, None) => AuthMethod::Plan(AuthPlan::password_only()),
         (HostAuth::Key { path }, _) => AuthMethod::Plan(AuthPlan {
             order: vec![
-                auth::Credential::Key(std::path::PathBuf::from(path)),
+                auth::Credential::Key(auth::expand_home(path.trim())),
                 auth::Credential::Password,
             ],
         }),
@@ -497,6 +497,20 @@ mod tests {
             user: user.map(str::to_string),
             port,
         }
+    }
+
+    #[test]
+    fn a_host_key_path_from_the_home_folder_is_expanded() {
+        let auth = HostAuth::Key {
+            path: " ~/.ssh/id_ed25519 ".into(),
+        };
+        let AuthMethod::Plan(plan) = auth_method(&auth, None, false, &HostSettings::default())
+        else {
+            panic!("a key host signs in with a plan");
+        };
+        let expected = auth::expand_home("~/.ssh/id_ed25519");
+        assert!(!expected.starts_with("~"));
+        assert_eq!(plan.order.first(), Some(&auth::Credential::Key(expected)));
     }
 
     #[test]

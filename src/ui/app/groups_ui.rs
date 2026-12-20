@@ -60,11 +60,13 @@ impl AppView {
     }
 
     /// Group row in the left menu: click collapses it, right-click opens the menu.
+    /// A host dropped on it goes first in the group, before `first`.
     pub(super) fn group_row(
         &self,
         vault: &str,
         group: &HostGroup,
         count: usize,
+        first: &str,
         collapsed: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -73,15 +75,20 @@ impl AppView {
         let (toggle_vault, toggle_name) = (vault.to_owned(), group.name.clone());
         let (menu_vault, menu_name) = (vault.to_owned(), group.name.clone());
 
-        let row = Self::rail_row(
-            SharedString::from(format!(
-                "rail-group-{vault}-{}",
-                GroupRecord::key(&group.name)
-            )),
-            false,
-            cx,
-        );
-        Self::host_drop_target(row, vault, &group.name, None, cx)
+        let id = SharedString::from(format!(
+            "rail-group-{vault}-{}",
+            GroupRecord::key(&group.name)
+        ));
+        let line = self.drop_line(&id, cx);
+        let row = Self::rail_row(id.clone(), false, cx);
+        let spot = {
+            let (vault, name, first, id) =
+                (vault.to_owned(), group.name.clone(), first.to_owned(), id.clone());
+            move |drag: &rail::HostDrag, _lower| {
+                Self::group_spot(drag, &vault, &name, &first, &id, collapsed)
+            }
+        };
+        Self::drop_spot_from(row, id, spot, cx)
             .h(px(30.))
             .gap_1p5()
             .child(
@@ -124,6 +131,7 @@ impl AppView {
                         }),
                 )
             })
+            .children(line)
             .into_any_element()
     }
 

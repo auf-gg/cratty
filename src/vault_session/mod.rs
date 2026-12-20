@@ -750,15 +750,15 @@ impl Unlocked {
     /// Moves a host into group `group`; an empty name takes it out of the group.
     ///
     /// Without `anchor` the host goes to the end of the group (its own group — nothing
-    /// changes). With `anchor` it takes that host's place: below it if
-    /// dragged top to bottom within the group, otherwise above. Positions of the whole group
-    /// are renumbered in the process.
+    /// changes). With `anchor` it goes right above that host, or right below it with
+    /// `after`. Positions of the whole group are renumbered in the process.
     pub fn move_host(
         &mut self,
         store: &VaultStore,
         target: &str,
         group: &str,
         anchor: Option<&str>,
+        after: bool,
     ) -> Result<()> {
         let entry = self
             .find_by_target(target)
@@ -785,15 +785,17 @@ impl Unlocked {
             .into_iter()
             .filter(|member| proto::GroupRecord::key(&member.host.group) == key)
             .collect();
-        let to = members
+        let mut to = members
             .iter()
             .position(|member| member.host.target() == anchor)
-            .ok_or_else(|| anyhow!("{}", t!("vault.host_not_in_group", anchor = anchor, group = group)))?;
-        // Top to bottom: after the host is removed the anchor shifts up by one, and
-        // `to` points to the spot right below it. From below or from another group `to` is
-        // the spot above the anchor.
+            .ok_or_else(|| anyhow!("{}", t!("vault.host_not_in_group", anchor = anchor, group = group)))?
+            + usize::from(after);
+        // Taken out from above the spot, the host moves the spot up by one.
         if let Some(from) = members.iter().position(|member| member.id == entry.id) {
             members.remove(from);
+            if from < to {
+                to -= 1;
+            }
         }
         let moved_id = entry.id.clone();
         let mut moved = entry;
@@ -2476,20 +2478,20 @@ mod tests {
         let group_of = |unlocked: &Unlocked| unlocked.find_by_target("a.example").expect("present");
 
         unlocked
-            .move_host(&store, "a.example", " Stage ", None)
+            .move_host(&store, "a.example", " Stage ", None, false)
             .expect("to another group");
         let entry = group_of(unlocked);
         assert_eq!(entry.host.group, "Stage");
         assert!(entry.device_only, "the device binding is preserved");
 
         unlocked
-            .move_host(&store, "a.example", "", None)
+            .move_host(&store, "a.example", "", None, false)
             .expect("out of group");
         assert_eq!(group_of(unlocked).host.group, "");
         assert!(unlocked.groups().is_empty());
         assert!(
             unlocked
-                .move_host(&store, "missing.example", "Prod", None)
+                .move_host(&store, "missing.example", "Prod", None, false)
                 .is_err()
         );
 
@@ -2529,27 +2531,27 @@ mod tests {
             ["a.example", "b.example", "c.example", "d.example"]
         );
 
-        // Top to bottom — below the anchor.
+        // Top to bottom, below the anchor.
         unlocked
-            .move_host(&store, "a.example", "Prod", Some("c.example"))
+            .move_host(&store, "a.example", "Prod", Some("c.example"), true)
             .expect("down");
         assert_eq!(
             order(unlocked, "Prod"),
             ["b.example", "c.example", "a.example", "d.example"]
         );
 
-        // Bottom to top — above the anchor.
+        // Bottom to top, above the anchor.
         unlocked
-            .move_host(&store, "d.example", "Prod", Some("b.example"))
+            .move_host(&store, "d.example", "Prod", Some("b.example"), false)
             .expect("up");
         assert_eq!(
             order(unlocked, "Prod"),
             ["d.example", "b.example", "c.example", "a.example"]
         );
 
-        // From another group — above the anchor.
+        // From another group, above the anchor.
         unlocked
-            .move_host(&store, "x.example", "Prod", Some("c.example"))
+            .move_host(&store, "x.example", "Prod", Some("c.example"), false)
             .expect("from another group");
         assert_eq!(
             order(unlocked, "Prod"),
@@ -2576,6 +2578,36 @@ mod tests {
                 "x.example",
                 "c.example",
                 "a.example"
+            ]
+        );
+
+        // Below the last host: to the end of the group.
+        unlocked
+            .move_host(&store, "d.example", "Prod", Some("a.example"), true)
+            .expect("to the end");
+        assert_eq!(
+            order(unlocked, "Prod"),
+            [
+                "b.example",
+                "x.example",
+                "c.example",
+                "a.example",
+                "d.example"
+            ]
+        );
+
+        // Top to bottom, above the anchor.
+        unlocked
+            .move_host(&store, "b.example", "Prod", Some("a.example"), false)
+            .expect("down, above");
+        assert_eq!(
+            order(unlocked, "Prod"),
+            [
+                "x.example",
+                "c.example",
+                "b.example",
+                "a.example",
+                "d.example"
             ]
         );
 

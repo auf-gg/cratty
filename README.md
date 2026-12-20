@@ -32,7 +32,7 @@ The user interface is currently available in Russian only.
 
 ### Sessions
 
-- Tabs, split terminal panes, and broadcast input to all panes.
+- Tabs that can be reordered by dragging, split terminal panes, and broadcast input to all panes.
 - SFTP file manager over the same connection: upload, download, drag and drop, rename, delete.
 - Built-in editor for text files on the server.
 - Snippets: saved commands for quick input.

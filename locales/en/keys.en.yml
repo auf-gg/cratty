@@ -9,6 +9,7 @@ keys:
   select_first: "Select or create a key first."
   tab_title: "Key → %{target}"
   install_open: "The key install tab is open: enter the server password there. After that, login will use the key."
+  browse_tooltip: "Choose a key file on this computer"
   choose: "Choose"
   choose_tooltip: "Keys from ~/.ssh"
   no_private_keys: "No private keys in ~/.ssh"

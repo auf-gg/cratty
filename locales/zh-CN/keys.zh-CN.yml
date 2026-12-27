@@ -9,6 +9,7 @@ keys:
   select_first: "请先选择或创建密钥。"
   tab_title: "密钥 → %{target}"
   install_open: "密钥安装标签页已打开：请在其中输入服务器密码。之后将使用密钥登录。"
+  browse_tooltip: "选择此电脑上的密钥文件"
   choose: "选择"
   choose_tooltip: "~/.ssh 中的密钥"
   no_private_keys: "~/.ssh 中没有私钥"

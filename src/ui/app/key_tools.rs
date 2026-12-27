@@ -48,6 +48,23 @@ impl AppView {
         cx.notify();
     }
 
+    fn browse_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(t!("keys.choose").to_string().into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = receiver.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update_in(cx, |this, window, cx| this.set_key_path(&path, window, cx));
+            }
+        })
+        .detach();
+    }
+
     fn generate_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = crate::ssh::auth::ssh_dir() else {
             self.key_notice = Some(t!("keys.home_not_found").to_string().into());
@@ -149,6 +166,16 @@ impl AppView {
                 h_flex()
                     .gap_1()
                     .child(div().flex_1().child(Input::new(&self.form.key_path)))
+                    .child(
+                        Button::new("key-browse")
+                            .outline()
+                            .small()
+                            .icon(Icon::empty().path("icons/folder.svg"))
+                            .tooltip(t!("keys.browse_tooltip").to_string())
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.browse_key(window, cx)),
+                            ),
+                    )
                     .child(pick)
                     .child(
                         Button::new("key-generate")

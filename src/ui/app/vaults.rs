@@ -173,6 +173,27 @@ impl AppView {
         })
     }
 
+    pub(super) fn find_requested(
+        &self,
+        origin: Option<&str>,
+        request: &connect::Request,
+        target: &Target,
+    ) -> Option<(String, HostEntry)> {
+        self.find_host(origin, &session_panel::address(request))
+            .or_else(|| self.find_host(origin, &target.to_string()))
+    }
+
+    pub(super) fn saved_target(
+        &self,
+        origin: Option<&str>,
+        request: &connect::Request,
+        target: &Target,
+    ) -> String {
+        self.find_requested(origin, request, target)
+            .map(|(_, entry)| entry.host.target())
+            .unwrap_or_else(|| target.to_string())
+    }
+
     /// The vault where this host's entry should be written.
     pub(super) fn vault_for_write(&self, origin: Option<&str>, target: &str) -> Option<String> {
         if let Some((id, _)) = self.find_host(origin, target) {

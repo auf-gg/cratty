@@ -1117,7 +1117,8 @@ impl AppView {
             return;
         };
 
-        let found = self.find_host(vault.as_deref(), &target.to_string());
+        let saved_target = self.saved_target(vault.as_deref(), &request, &target);
+        let found = self.find_requested(vault.as_deref(), &request, &target);
         let title = found
             .as_ref()
             .map(|(_, entry)| entry.host.title())
@@ -1127,7 +1128,7 @@ impl AppView {
         let can_save = self.can_save_for(vault.as_deref());
         view.update(cx, |view, cx| view.set_can_save_secrets(can_save, cx));
 
-        let events = self.subscribe_terminal(&view, vault.clone(), target.to_string(), cx);
+        let events = self.subscribe_terminal(&view, vault.clone(), saved_target, cx);
 
         self.tabs.push(SessionTab {
             title: title.into(),
@@ -1174,7 +1175,7 @@ impl AppView {
         let agent = self.agent_address();
         let config = connect::config_for(&target, &settings, &credentials, DEFAULT_PTY, agent);
 
-        let found = self.find_host(vault.as_deref(), &target.to_string());
+        let found = self.find_requested(vault.as_deref(), &request, &target);
         let name = found
             .as_ref()
             .map(|(_, entry)| entry.host.title())
@@ -1325,7 +1326,7 @@ impl AppView {
         } else {
             let settings = connect::read_ssh_config(&request.alias);
             let target = connect::resolve(&request, &settings);
-            let text = target.to_string();
+            let text = self.saved_target(vault.as_deref(), &request, &target);
             let started = Self::start_session(&target, &settings, &credentials, agent, cx);
             (text, started)
         };

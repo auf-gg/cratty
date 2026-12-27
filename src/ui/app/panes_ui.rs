@@ -182,7 +182,8 @@ impl AppView {
         };
         let can_save = self.can_save_for(vault.as_deref());
         view.update(cx, |view, cx| view.set_can_save_secrets(can_save, cx));
-        let events = self.subscribe_terminal(&view, vault, target.to_string(), cx);
+        let saved_target = self.saved_target(vault.as_deref(), request, &target);
+        let events = self.subscribe_terminal(&view, vault, saved_target, cx);
         Some((view, events))
     }
 

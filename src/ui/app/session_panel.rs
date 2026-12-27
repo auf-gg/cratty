@@ -379,7 +379,19 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::address;
-    use crate::ui::connect::Request;
+    use crate::ui::connect::{HostSettings, Request, parse_target, resolve};
+
+    #[test]
+    fn address_finds_the_saved_host_without_a_user() {
+        let mut host = proto::HostRecord::new("203.0.113.7");
+        host.port = 2222;
+
+        let request = parse_target(&host.target()).expect("parse");
+        assert_eq!(address(&request), host.target());
+
+        let resolved = resolve(&request, &HostSettings::default());
+        assert_ne!(resolved.to_string(), host.target());
+    }
 
     #[test]
     fn address_without_default_port() {
